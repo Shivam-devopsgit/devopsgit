@@ -1,0 +1,542 @@
+https://meet.google.com/pgp-asop-sfz
+shivamsharmardx@gmail.com
+
+683668078351
+Rohit
+Rohit@1234567
+
+https://www.youtube.com/watch?v=e42hIYkvxoQ
+
+
+accesskey 
+Secretkey
+
+
+
+
+Region ap-south-1
+
+Subnet No.	CIDR	IP Range
+
+10.0.0.0/24
+1	10.0.0.0/27	10.0.0.0 – 10.0.0.31
+2	10.0.0.32/27	10.0.0.32 – 10.0.0.63
+3	10.0.0.64/27	10.0.0.64 – 10.0.0.95
+4	10.0.0.96/27	10.0.0.96 – 10.0.0.127
+5	10.0.0.128/27	10.0.0.128 – 10.0.0.159
+6	10.0.0.160/27	10.0.0.160 – 10.0.0.191
+
+subnets
+
+stg-public-subnet1a,stg-public-subnet1b,stg-public-subnet1c
+stg-private-subnet1a,stg-private-subnet1b,stg-private-subnet1c
+
+
+route table
+stg-public-rt
+stg-private-rt
+
+natgw ---> deployed in public subnet routed in private subnet route table 0.0.0.0
+igw ---> routed to public subnet 0.0.0.0
+
+###############################################
+
+stg-bastion-sg
+
+ssm-role---> created ---> ssmpolicy
+
+Bastion host ---> deployed in public subnet ---> t3.micro--> ubuntu-->ssm attached---> 10 gb memory ---> sg ---> stg-bastion-sg ---> rules nothing bcoz ssm enabled no traffic initally
+
+$ sudo apt update && sudo apt upgrade -y
+$sudo apt unzip
+
+--->aws-cli
+
+curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+sudo unzip awscliv2.zip
+sudo ./aws/install
+
+
+--->eksctl
+# Set architecture (e.g., amd64, arm64, armv6, armv7)
+ARCH=amd64
+PLATFORM=$(uname -s)_$ARCH
+
+# Download eksctl binary
+curl -sLO "https://github.com/eksctl-io/eksctl/releases/latest/download/eksctl_$PLATFORM.tar.gz"
+
+# (Optional) Verify checksum
+curl -sL "https://github.com/eksctl-io/eksctl/releases/latest/download/eksctl_checksums.txt" | grep $PLATFORM | sha256sum --check
+
+# Extract and clean up archive
+tar -xzf eksctl_$PLATFORM.tar.gz -C /tmp && rm eksctl_$PLATFORM.tar.gz
+
+# Install eksctl binary
+sudo install -m 0755 /tmp/eksctl /usr/local/bin && rm /tmp/eksctl
+
+eksctl version
+
+--->kubectl
+
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl.sha256"
+
+echo "$(cat kubectl.sha256)  kubectl" | sha256sum --check
+
+sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+
+
+
+----> docker
+sudo apt  install docker.io -y
+sudo groupadd docker
+sudo usermod -aG docker $USER
+newgrp docker
+
+
+-----> git
+
+sudo apt install git -y
+
+
+##############################
+
+Jenkins--> stg-jenkins-server--> ubuntu--> t3.medium--> 20 gb ---> port 8080 --> enabled --> all traffic just for now ---> sg name --> stg-jenkins-sg---> Deployed in public subnet 
+
+
+Do it in ubuntu user -----
+
+sudo apt update && sudo apt upgrade -y
+
+sudo wget -O /etc/apt/keyrings/jenkins-keyring.asc \
+  https://pkg.jenkins.io/debian-stable/jenkins.io-2023.key
+echo "deb [signed-by=/etc/apt/keyrings/jenkins-keyring.asc]" \
+  https://pkg.jenkins.io/debian-stable binary/ | sudo tee \
+  /etc/apt/sources.list.d/jenkins.list > /dev/null
+sudo apt-get update
+sudo apt-get install jenkins
+
+
+#################################
+
+
+
+EKS SETUP 
+
+eks.yaml
+
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+
+metadata:
+  name: stg-eks
+  region: ap-south-1
+
+vpc:
+  id: vpc-0cd55e1adcc71455e
+  subnets: #subnet accordingly dalna
+    private:
+      ap-south-1a:
+        id: subnet-03d3bf69841472021
+      ap-south-1b:
+        id: subnet-0f8b76c7d5b2ee010
+      ap-south-1c:
+        id: subnet-0b90f773a1fc4073e
+
+nodeGroups:
+  - name: ng-private-workers
+    instanceType: t3.medium
+    desiredCapacity: 2
+    minSize: 2
+    maxSize: 4
+    privateNetworking: true
+    volumeSize: 20
+    iam:
+      withAddonPolicies:
+        autoScaler: true
+        cloudWatch: true
+        albIngress: true
+
+
+eksctl create cluster -f eks.yaml
+
+
+forget oidc ---> service account
+
+eksctl utils associate-iam-oidc-provider \
+  --region ap-south-1 \
+  --cluster stg-eks \
+  --approve
+
+
+ Command to attach eks to bastion
+
+ aws eks update-kubeconfig \
+  --region ap-south-1 \
+  --name stg-eks
+
+
+#ingress controller
+
+helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+helm repo update
+
+helm install ingress-nginx ingress-nginx/ingress-nginx \
+  --namespace stg-utils \
+  --set controller.replicaCount=2 \
+  --set controller.nodeSelector."kubernetes\.io/os"=linux \
+  --set controller.service.type=LoadBalancer \
+  --set controller.service.annotations."service\.beta\.kubernetes\.io/aws-load-balancer-internal"="false"
+
+
+
+#####################
+
+autoscaler in cluster that increase count of nodes
+
+
+helm repo add autoscaler https://kubernetes.github.io/autoscaler
+helm repo update
+
+helm install cluster-autoscaler autoscaler/cluster-autoscaler \
+  --namespace kube-system \
+  --version 9.48.0 \
+  --set autoDiscovery.clusterName=stg-eks \
+  --set awsRegion=ap-south-1 \
+  --set extraArgs.balance-similar-node-groups=true \
+  --set extraArgs.expander=least-waste \
+  --set extraArgs.skip-nodes-with-system-pods=false \
+  --set rbac.create=true
+
+
+
+
+#######################
+Load testing 
+
+vi load3.yaml
+
+ubuntu@ip-10-0-0-24:~/load-testing$ cat load3.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cpu-hog
+  namespace: stg-utils
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cpu-hog
+  template:
+    metadata:
+      labels:
+        app: cpu-hog
+    spec:
+      containers:
+      - name: cpu-hog
+        image: vish/stress
+        resources:
+          requests:
+            cpu: 100m
+          limits:
+            cpu: 500m
+        args:
+          - "-cpus"
+          - "2"
+
+
+
+vi hpa.yaml
+
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: cpu-hog-hpa
+  namespace: stg-utils
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: cpu-hog
+  minReplicas: 1
+  maxReplicas: 25
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 50
+
+
+
+#####################
+
+application deployed::: stg-apps
+
+vi test.yml
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: stg-apps
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: stg-apps
+  name: deployment-2048
+  labels:
+    app: app-2048
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: app-2048
+  template:
+    metadata:
+      labels:
+        app: app-2048
+    spec:
+      containers:
+      - name: app-2048
+        image: public.ecr.aws/l6m2t8p7/docker-2048:latest
+        ports:
+        - containerPort: 80
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: stg-apps
+  name: service-2048
+spec:
+  selector:
+    app: app-2048
+  ports:
+    - port: 80
+      targetPort: 80
+  type: ClusterIP
+
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: nginx-ingress
+  namespace: stg-apps
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: a3e9ce0b48df34727a3c764f98903b92-1230009565.ap-south-1.elb.amazonaws.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: service-2048
+                port:
+                  number: 80
+####################
+
+
+#####grafana k liya
+
+iska sath nodes par ek policy attach hogi 
+
+
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": [
+                "ec2:CreateVolume",
+                "ec2:DeleteVolume",
+                "ec2:AttachVolume",
+                "ec2:DetachVolume",
+                "ec2:ModifyVolume",
+                "ec2:DescribeVolumeStatus",
+                "ec2:DescribeVolumes",
+                "ec2:DescribeInstances",
+                "ec2:CreateTags",
+                "ec2:DeleteTags"
+            ],
+            "Resource": "*"
+        }
+    ]
+}
+
+
+ek policy bnakar worker node par lagana hoga
+
+
+
+
+
+
+
+
+
+storage class
+
+ubuntu@ip-10-0-0-24:~/grafana/pv_setup$ cat sc.yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3-csi
+provisioner: ebs.csi.aws.com
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Retain
+parameters:
+  type: gp3
+
+
+
+#####################
+
+grafana
+
+create grafana.yaml
+
+adminUser: admin
+adminPassword: admin123
+
+service:
+  type: ClusterIP  # since we'll use ingress
+
+persistence:
+  enabled: true
+  storageClassName: gp3-csi
+  accessModes:
+    - ReadWriteOnce
+  size: 15Gi
+  finalizers:
+    - kubernetes.io/pvc-protection
+
+ingress:
+  enabled: true
+  annotations:
+    kubernetes.io/ingress.class: nginx
+  hosts:
+    - a3e9ce0b48df34727a3c764f98903b92-1230009565.ap-south-1.elb.amazonaws.com
+  path: /grafana
+  pathType: Prefix
+  tls: []
+grafana.ini:
+  server:
+    root_url: "%(protocol)s://%(domain)s/grafana/"
+    serve_from_sub_path: true
+
+
+command
+
+helm install grafana grafana/grafana -n stg-utils -f grafana.yaml
+
+
+
+
+
+
+
+
+ubuntu@ip-10-0-0-24:~/opentelemetry$ cat otel-values.yaml
+mode: daemonset
+image:
+  repository: otel/opentelemetry-collector-k8s
+presets:
+  kubernetesAttributes:
+    enabled: true
+  kubeletMetrics:
+    enabled: true
+  logsCollection:
+    enabled: true
+# Configure to expose Prometheus endpoint
+config:
+  service:
+    telemetry:
+      metrics:
+        address: "0.0.0.0:8888"
+
+
+
+vi otel-service.yaml
+
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector-agent
+  namespace: stg-utils
+  labels:
+    app.kubernetes.io/instance: otel-collector
+    mode: daemonset
+spec:
+  selector:
+    app.kubernetes.io/instance: otel-collector
+    component: agent
+  ports:
+    - name: telemetry
+      port: 8888
+      targetPort: 8888
+  clusterIP: None  # headless service since daemonset is per-node
+
+
+
+
+
+########otel service monitor###########
+
+
+# otel-servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: otel-collector
+  namespace: stg-utils
+  labels:
+    release: prom-stack
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: otel-collector
+      mode: daemonset
+  endpoints:
+    - port: telemetry
+      path: /metrics
+      interval: 15s
+
+
+
+kubectl apply -f "name.yaml" -n stg-utils
+
+kubectl port-forward -n stg-utils prometheus-prom-stack-kube-prometheus-prometheus-0 9090:9090
+
+
+##############
+also grafana update kiya end mein ya dala
+
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        url: http://prom-stack-kube-prometheus-prometheus.stg-utils.svc.cluster.local:9090
+        access: proxy
+        isDefault: true
+
+
+    ###   helm upgrade --install grafana grafana/grafana -f grafana.yaml -n stg-utils 
+##################
+
+
+ 
+
+
+
+
+
